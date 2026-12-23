@@ -1,0 +1,5 @@
+papers/
+outputs/
+*.pdf
+.venv/
+__pycache__/
