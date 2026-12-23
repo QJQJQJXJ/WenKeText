@@ -74,3 +74,15 @@ class TestIssue4PackingBudget(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHumanReadableCitation(unittest.TestCase):
+    def test_human_citation_formats(self):
+        from extract import human_citation
+
+        self.assertEqual(
+            human_citation("Transculturalism溯源_章晓英", "98", 3, "verified"),
+            "（《Transculturalism溯源》，第98页）",
+        )
+        self.assertIn("推断", human_citation("某论文", "98", 3, "inferred"))
+        self.assertIn("PDF第1页", human_citation("某论文", None, 1, "needs_review"))

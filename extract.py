@@ -230,6 +230,26 @@ def sort_two_column(blocks, page_w):
     return sorted(blocks, key=lambda b: b["bbox"][1])
 
 
+
+def short_title(title: str, max_len: int = 18) -> str:
+    """生成人类可读的文献简称：取标题主干并截断（v4.3）。"""
+    t = re.sub(r"[《》]", "", title).strip()
+    t = re.split(r"[_\-—:：]", t)[0].strip() or t
+    return t if len(t) <= max_len else t[:max_len] + "…"
+
+
+def human_citation(title: str, journal_page, pdf_page: int, status: str) -> str:
+    """把机器锚点翻译成研究者一眼能懂的引用标签（v4.3）。
+
+    例：（《Transculturalism溯源…》，第98页）；未识别原刊页码时明确标注 PDF 页。
+    """
+    short = short_title(title)
+    if journal_page and status == "verified":
+        return f"（《{short}》，第{journal_page}页）"
+    if journal_page and status == "inferred":
+        return f"（《{short}》，第{journal_page}页·推断，引用前核验）"
+    return f"（《{short}》，PDF第{pdf_page}页·原刊页码待核）"
+
 def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
     doc = fitz.open(pdf_path)
 
@@ -313,7 +333,8 @@ def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
 
         for i, item in enumerate(ordered_body, start=1):
             anchor = f"{doc_id}-{page_label}-{i:03d}"
-            lines.append(f"[{anchor}] {item['text']}\n")
+            cite = human_citation(pdf_path.stem, j_page, pdf_p, p_status)
+            lines.append(f"{cite} [{anchor}] {item['text']}\n")
             index_records.append({
                 "anchor": anchor,
                 "doc_id": doc_id,
@@ -322,6 +343,8 @@ def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
                 "journal_page": j_page,
                 "page_status": p_status,
                 "type": "body",
+                "human_citation": human_citation(pdf_path.stem, j_page, pdf_p, p_status),
+                "excerpt": item["text"][:15],
                 "bbox": item["bbox"],
                 "font_size": item["font_size"],
             })
@@ -331,7 +354,8 @@ def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
             footnote_count += len(note_blocks)
             for i, item in enumerate(note_blocks, start=1):
                 anchor = f"{doc_id}-{page_label}-N{i:02d}"
-                lines.append(f"[{anchor}] {item['text']}\n")
+                cite = human_citation(pdf_path.stem, j_page, pdf_p, p_status)
+                lines.append(f"{cite} [{anchor}] {item['text']}\n")
                 index_records.append({
                     "anchor": anchor,
                     "doc_id": doc_id,
@@ -340,6 +364,8 @@ def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
                     "journal_page": j_page,
                     "page_status": p_status,
                     "type": "footnote",
+                    "human_citation": human_citation(pdf_path.stem, j_page, pdf_p, p_status),
+                    "excerpt": item["text"][:15],
                     "bbox": item["bbox"],
                     "font_size": item["font_size"],
                 })
@@ -544,6 +570,19 @@ def batch_process(input_dir="papers", output_dir="outputs"):
     )
     bundle_files = write_bundles(pack_dir, docs_payload)
 
+    locator_lines = [
+        "# 原句定位表\n",
+        "拿「原刊页码 + 原句开头」在 PDF 阅读器里 Ctrl+F 即可一秒定位原文。\n",
+        "| 人类引用 | 机器锚点 | 原句开头（前15字） |",
+        "| :--- | :--- | :--- |",
+    ]
+    for r in all_index:
+        excerpt = r.get("excerpt", "").replace("|", "｜").replace("\n", " ")
+        locator_lines.append(
+            f"| {r.get('human_citation', '')} | `{r['anchor']}` | {excerpt} |"
+        )
+    (pack_dir / "原句定位表.md").write_text("\n".join(locator_lines), encoding="utf-8")
+
     catalog_lines = [
         "# 全部文献目录\n",
         "| 编号 | 文献标题 | PDF页数 | 原刊页码范围 | 文本块 | 识别脚注 |",
@@ -613,10 +652,11 @@ def batch_process(input_dir="papers", output_dir="outputs"):
     prompt_text = (
         "你现在是一位严谨的人文社科学术研究助手。请严格基于我上传的文献合集内容进行总结、对比与回答。\n\n"
         "【硬性引用规范】\n"
-        "1. 每一个观点、论据或原话引用，必须在句末原样保留对应的引用锚点（例如 [D003-097-001] 或 [D003-097-N01]）。\n"
+        "1. 每一个观点、论据或原话引用，句末必须使用人类可读引用格式（例如（《论文简称》，第98页）），严禁只写 [D003-097-001] 这类机器内部编号；机器锚点可附在人类引用之后供精确溯源。\n"
         "2. 严禁自行修改、拼接或编造任何文献编号、页码或脚注。\n"
         "3. 如果某段内容标注为「仅PDF页码」或「推断·引用前核验」，请在回答中如实提示我核对原刊。\n"
         "4. 若文献合集中未提及某问题，请直接回答“所提供文献中未提及”，不要用你的外部知识擅自补充。\n"
+        "5. 回答结尾附一份原文核对清单：每条引用列出人类引用格式、机器锚点与原句前15个字，方便 Ctrl+F 回查。\n"
     )
     (pack_dir / "AI阅读提示词.txt").write_text(prompt_text, encoding="utf-8")
 
