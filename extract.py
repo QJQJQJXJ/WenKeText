@@ -72,11 +72,16 @@ def clean_text(text: str) -> str:
     return text.strip()
 
 
+CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+GARBLED_CHAR_RE = re.compile(r"[\ufffd\ue000-\uf8ff]")
+
+
 def detect_garbled_ratio(text: str) -> tuple[int, float]:
-    """检测疑似乱码字符（替换符 \ufffd 或私有区字符）数量与占比"""
+    """检测疑似乱码字符数量与占比：替换符、私有区字符与异常控制字符（Issue #2，
+    排除正常制表符 \t、换行 \n、回车 \r）。"""
     if not text:
         return 0, 0.0
-    garbled = sum(1 for ch in text if ch == "\ufffd" or 0xE000 <= ord(ch) <= 0xF8FF)
+    garbled = len(GARBLED_CHAR_RE.findall(text)) + len(CONTROL_CHAR_RE.findall(text))
     return garbled, garbled / len(text)
 
 
@@ -237,12 +242,14 @@ def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
 
     all_blocks_per_page = []
     all_page_candidates = []
+    image_count = 0
     global_font_counter = Counter()
     page_dims = []
 
     for page in doc:
         h, w = page.rect.height, page.rect.width
         page_dims.append((h, w))
+        image_count += len(page.get_images(full=True))
         p_blocks, edge_lines, f_counter = parse_page_once(page)
         all_blocks_per_page.append(p_blocks)
         all_page_candidates.append(extract_pure_page_candidates(edge_lines, h))
@@ -339,8 +346,13 @@ def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
 
         page_md_sections.append("\n".join(lines))
 
-    full_md = f"# {doc_id} {pdf_path.stem}\n" + "\n".join(page_md_sections)
     all_raw_text = "\n".join(raw_page_texts)
+    doc_class = classify_document(all_raw_text, image_count)
+    if doc_class == "blank":
+        raise ValueError("空白文档：无文本层且无图片内容（Issue #1 分类）")
+    if doc_class == "scanned":
+        raise ValueError("纯扫描件：无文本层、仅有图片，需 OCR 处理（Issue #1 分类）")
+    full_md = f"# {doc_id} {pdf_path.stem}\n" + "\n".join(page_md_sections)
     garbled_cnt, garbled_ratio = detect_garbled_ratio(all_raw_text)
     neighbor_warnings = detect_neighbor_article_warnings(raw_page_texts, len(page_info_list))
 
@@ -360,56 +372,134 @@ def process_single_pdf(pdf_path: Path, doc_id: str, rel_name: str):
         "garbled_cnt": garbled_cnt,
         "garbled_ratio": garbled_ratio,
         "neighbor_warnings": neighbor_warnings,
+        "doc_class": doc_class,
     }
     return full_md, page_md_sections, index_records, meta
 
 
 def write_bundles(bundle_dir: Path, docs_payload: list[tuple[str, str, str, list[str]]]):
-    """分包策略：优先整篇放入；单篇超 MAX_BUNDLE_CHARS 时按页切分"""
-    segments = []
+    """分包策略（Issue #4）：8 万字符预算计入标题与分隔符；超长单页自动切分。"""
+    sections = []
     for doc_id, title, full_md, page_sections in docs_payload:
         if len(full_md) <= MAX_BUNDLE_CHARS:
-            segments.append((f"{doc_id} 《{title}》", full_md))
+            sections.append((f"{doc_id} 《{title}》", full_md))
         else:
-            part_idx = 1
-            cur_pages = []
-            cur_len = 0
-            header = f"# {doc_id} {title}（长文自动分页片段）\n"
             for p_md in page_sections:
-                if cur_pages and cur_len + len(p_md) > MAX_BUNDLE_CHARS:
-                    segments.append((
-                        f"{doc_id} 《{title}》（续{part_idx}）",
-                        header + "\n".join(cur_pages),
-                    ))
-                    part_idx += 1
-                    cur_pages, cur_len = [], 0
-                cur_pages.append(p_md)
-                cur_len += len(p_md)
-            if cur_pages:
-                segments.append((
-                    f"{doc_id} 《{title}》（续{part_idx}）",
-                    header + "\n".join(cur_pages),
-                ))
+                sections.append((f"{doc_id} 《{title}》", p_md))
 
-    bundles = []
-    cur_parts, cur_labels, cur_len = [], [], 0
-    for label, content in segments:
-        if cur_parts and cur_len + len(content) > MAX_BUNDLE_CHARS:
-            bundles.append((cur_labels, ("\n\n" + "=" * 40 + "\n\n").join(cur_parts)))
-            cur_parts, cur_labels, cur_len = [], [], 0
-        cur_parts.append(content)
-        cur_labels.append(label)
-        cur_len += len(content)
-    if cur_parts:
-        bundles.append((cur_labels, ("\n\n" + "=" * 40 + "\n\n").join(cur_parts)))
-
+    # 预留文件头注释的预算，确保落盘文件整体不超上限
+    batches = pack_sections_into_batches(sections, budget=MAX_BUNDLE_CHARS - 512)
     bundle_files = []
-    for idx, (label_list, text) in enumerate(bundles, start=1):
+    for idx, text in enumerate(batches, start=1):
         fname = f"文献合集_{idx:03d}.md"
-        header = f"<!-- 包含文献：{', '.join(label_list)} -->\n\n"
+        label_list = re.findall(r"^# (D\d+) ", text, flags=re.M)
+        header = f"<!-- 包含文献：{', '.join(dict.fromkeys(label_list))} -->\n\n"
         (bundle_dir / fname).write_text(header + text, encoding="utf-8")
-        bundle_files.append((fname, label_list, len(text)))
+        bundle_files.append((fname, list(dict.fromkeys(label_list)), len(header) + len(text)))
     return bundle_files
+
+
+# ==================== v4.2 质量与分包补丁 (Issues #1-#4) ====================
+
+
+
+def analyze_text_quality(text: str) -> dict:
+    """统计异常控制字符与乱码字符数量及占比（Issue #2）。"""
+    total = len(text)
+    if total == 0:
+        return {"total": 0, "control_count": 0, "garbled_count": 0, "bad_ratio": 0.0}
+
+    control_count = len(CONTROL_CHAR_RE.findall(text))
+    garbled_count = len(GARBLED_CHAR_RE.findall(text))
+    bad_ratio = (control_count + garbled_count) / total
+    return {
+        "total": total,
+        "control_count": control_count,
+        "garbled_count": garbled_count,
+        "bad_ratio": bad_ratio,
+    }
+
+
+def classify_document(text: str, image_count: int, bad_ratio_threshold: float = 0.05) -> str:
+    """区分空白文档、纯扫描件、乱码文档与正常文档（Issue #1）。"""
+    stripped = text.strip()
+    if not stripped:
+        return "scanned" if image_count > 0 else "blank"
+
+    stats = analyze_text_quality(stripped)
+    if stats["bad_ratio"] >= bad_ratio_threshold:
+        return "garbled"
+    return "normal"
+
+
+def create_unique_output_dir(base_dir: str | Path, prefix: str = "AI阅读包") -> Path:
+    """使用微秒级时间戳 + exist_ok=False 独占创建目录，防止同秒冲突（Issue #3）。"""
+    base_path = Path(base_dir)
+    base_path.mkdir(parents=True, exist_ok=True)
+
+    while True:
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        target = base_path / f"{prefix}_{ts}"
+        try:
+            target.mkdir(parents=False, exist_ok=False)
+            return target
+        except FileExistsError:
+            continue
+
+
+def split_text_chunks(text: str, max_len: int) -> list[str]:
+    """把超长单页文本安全切分为不超过 max_len 的片段。"""
+    if max_len <= 0:
+        raise ValueError("max_len 必须大于 0")
+    return [text[i : i + max_len] for i in range(0, len(text), max_len)]
+
+
+def pack_sections_into_batches(
+    sections: list[tuple[str, str]],
+    budget: int = 80000,
+    separator: str = "\n\n---\n\n",
+) -> list[str]:
+    """按 8 万字符预算严格打包（计入标题与分隔符，支持超长单页切分）（Issue #4）。"""
+    batches: list[str] = []
+    current_parts: list[str] = []
+    current_len = 0
+    sep_len = len(separator)
+
+    for title, body in sections:
+        header = f"{title}\n"
+        if len(header) + len(body) > budget:
+            reserved_header_len = len(f"{title}（续999）\n")
+            available_for_single = budget - reserved_header_len
+        else:
+            available_for_single = budget - len(header)
+
+        if available_for_single <= 0:
+            raise ValueError(f"标题长度超过分包预算: {len(header)} >= {budget}")
+
+        body_chunks = (
+            split_text_chunks(body, available_for_single)
+            if len(body) > available_for_single
+            else [body]
+        )
+
+        for idx, chunk in enumerate(body_chunks, start=1):
+            part_header = header if len(body_chunks) == 1 else f"{title}（续{idx}）\n"
+            part = f"{part_header}{chunk}"
+            part_len = len(part)
+
+            extra_sep = sep_len if current_parts else 0
+            if current_parts and current_len + extra_sep + part_len > budget:
+                batches.append(separator.join(current_parts))
+                current_parts = [part]
+                current_len = part_len
+            else:
+                current_parts.append(part)
+                current_len += extra_sep + part_len
+
+    if current_parts:
+        batches.append(separator.join(current_parts))
+
+    return batches
 
 
 def batch_process(input_dir="papers", output_dir="outputs"):
@@ -417,8 +507,7 @@ def batch_process(input_dir="papers", output_dir="outputs"):
 
     in_path = Path(input_dir)
     out_path = Path(output_dir)
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    pack_dir = out_path / f"AI阅读包_{timestamp}"
+    pack_dir = create_unique_output_dir(out_path, prefix="AI阅读包")
     single_dir = pack_dir / "单篇文献"
     single_dir.mkdir(parents=True, exist_ok=True)
 
