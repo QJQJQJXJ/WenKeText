@@ -7,11 +7,27 @@
 > **Windows 用户直接下载，双击即用，无需安装 Python，论文不上传、纯本地运行：**
 >
 > ### [⬇ 下载 WenKeText.exe（v0.6.0）](https://github.com/QJQJQJXJ/WenKeText/releases/tag/v0.6.0)
+>
+> macOS / Linux 用户：见下方「macOS / Linux」一节（源码运行，或下载 Actions 自动构建的版本）。
 
 
 面向人文社科研究者的知网 PDF 批量提取与引文溯源工具。
 
 把知网下载的 PDF 喂给大模型之前，先解决几个最容易出错的问题：双栏排版被读串行、页码对不上、脚注混进正文、引用回不到原文出处。WenKeText 批量提取 PDF 文本，并为每段内容保留引用锚点，方便核对引文、回查原文。
+
+## macOS / Linux
+
+源码运行（图形界面）：
+
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r requirements.txt
+./.venv/bin/python gui.py
+```
+
+只用命令行提取：把 PDF 放进 `papers/`，运行 `./.venv/bin/python extract.py`。
+
+不想装 Python：仓库的 Actions 会自动构建 macOS / Linux 版（`Build desktop apps` 工作流的 Artifacts）。macOS 版未经 Apple 签名，首次打开需右键 → 打开，或在「系统设置 → 隐私与安全性」里允许。
 
 ## 功能特点
 
