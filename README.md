@@ -2,18 +2,34 @@
 
 面向人文社科研究者的知网 PDF 批量提取与引文溯源工具。
 
-把知网下载的 PDF 喂给大模型之前，先解决几个最容易出错的问题：双栏排版被读串行、页码对不上、脚注混进正文、引用回不到原文出处。WenKeText 批量提取 PDF 文本，并为每段内容保留页码锚点，方便核对引文、回查原文。
+把知网下载的 PDF 喂给大模型之前，先解决几个最容易出错的问题：双栏排版被读串行、页码对不上、脚注混进正文、引用回不到原文出处。WenKeText 批量提取 PDF 文本，并为每段内容保留引用锚点，方便核对引文、回查原文。
+
+## 功能特点
+
+- 批量递归提取 PDF，纯本地离线运行
+- 双栏自动重排、中文断行修复、脚注分区
+- 原刊页码连续性校验 + 永久稳定文献编号（doc_registry.json）
+- 自动去重、异常文件隔离、一键生成 AI 阅读包与引用索引
 
 ## 快速开始
 
-环境要求：Python 3。
+把待处理的 PDF 放进 `papers/`（可含子目录），提取结果输出到 `outputs/`。这两个目录已被 `.gitignore` 排除，论文原文和提取结果不会被提交到仓库。
 
-```bash
-pip install -r requirements.txt
-python extract.py
+Windows（PowerShell）：
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe extract.py
 ```
 
-把待处理的 PDF 放进 `papers/`，提取结果输出到 `outputs/`。这两个目录已被 `.gitignore` 排除，论文原文和提取结果不会被提交到仓库。
+macOS / Linux：
+
+```bash
+python3 -m venv .venv
+./.venv/bin/python -m pip install -r requirements.txt
+./.venv/bin/python extract.py
+```
 
 ## 迭代记录
 
