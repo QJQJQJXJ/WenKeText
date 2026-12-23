@@ -1,4 +1,11 @@
-# WenKeText
+# WenKeText｜文科拾引
+
+**把知网 PDF 喂给 AI 之前，先用它处理一遍：双栏不串行、引用能对上原刊页码、脚注不混进正文。**
+
+> **Windows 用户直接下载，双击即用，无需安装 Python，论文不上传、纯本地运行：**
+>
+> ### [⬇ 下载 WenKeText.exe（v0.6.0）](https://github.com/QJQJQJXJ/WenKeText/releases/tag/v0.6.0)
+
 
 面向人文社科研究者的知网 PDF 批量提取与引文溯源工具。
 
